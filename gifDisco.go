@@ -14,10 +14,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
-	"github.com/egeozcan/gifDisco/colorutils"
 	"github.com/egeozcan/gifDisco/imaging"
 
 	_ "image/gif"
@@ -46,7 +46,6 @@ var (
 
 func main() {
 	flag.Parse()
-	rand.Seed(time.Now().UnixNano())
 
 	// Validate format
 	format := *outputFormat
@@ -62,6 +61,10 @@ func main() {
 	img := loadInputImage()
 	bounds := img.Bounds()
 
+	// Convert to RGBA once for faster access
+	rgbaOrig := image.NewRGBA(bounds)
+	draw.Draw(rgbaOrig, bounds, img, bounds.Min, draw.Src)
+
 	// Process frames concurrently - keep RGBA for quality
 	rgbaFrames := make([]*image.RGBA, totalFrames)
 	var wg sync.WaitGroup
@@ -70,7 +73,9 @@ func main() {
 	for i := 0; i < totalFrames; i++ {
 		go func(frameNum int) {
 			defer wg.Done()
-			rgbaFrames[frameNum] = processFrameRGBA(frameNum, img, bounds)
+			// Each goroutine gets its own random source for thread safety
+			rng := rand.New(rand.NewSource(time.Now().UnixNano() + int64(frameNum)))
+			rgbaFrames[frameNum] = processFrameRGBA(frameNum, rgbaOrig, bounds, rng)
 		}(i)
 	}
 
@@ -145,23 +150,22 @@ func loadInputImage() image.Image {
 	return img
 }
 
-func processFrameRGBA(frameNum int, orig image.Image, bounds image.Rectangle) *image.RGBA {
-	// Create base image
+func processFrameRGBA(frameNum int, orig *image.RGBA, bounds image.Rectangle, rng *rand.Rand) *image.RGBA {
+	// Create base image by copying original
 	img := image.NewRGBA(bounds)
-	draw.Draw(img, bounds, orig, bounds.Min, draw.Src)
+	copy(img.Pix, orig.Pix)
 
-	// Apply 60 flood fills
+	// Apply 60 flood fills (in-place for performance)
 	for j := 0; j < 60; j++ {
 		var c color.RGBA
 		if frameNum%2 == 0 {
-			c = colorutils.RandomPastelColor()
+			c = randomPastelColor(rng)
 		} else {
-			c = colorutils.RandomDarkColor()
+			c = randomDarkColor(rng)
 		}
-		x := rand.Intn(bounds.Dx())
-		y := rand.Intn(bounds.Dy())
-		filled := imaging.SmoothFloodFill(img, x, y, c, 800)
-		draw.Draw(img, bounds, filled, image.Point{}, draw.Over)
+		x := rng.Intn(bounds.Dx())
+		y := rng.Intn(bounds.Dy())
+		imaging.SmoothFloodFill(img, x, y, c, 800)
 	}
 
 	// Invert colors for first half of frames
@@ -171,6 +175,25 @@ func processFrameRGBA(frameNum int, orig image.Image, bounds image.Rectangle) *i
 
 	fmt.Printf("Processed frame %d\n", frameNum)
 	return img
+}
+
+// Thread-safe random color functions
+func randomPastelColor(rng *rand.Rand) color.RGBA {
+	return color.RGBA{
+		R: uint8(rng.Intn(128) + 128),
+		G: uint8(rng.Intn(128) + 128),
+		B: uint8(rng.Intn(128) + 128),
+		A: 255,
+	}
+}
+
+func randomDarkColor(rng *rand.Rand) color.RGBA {
+	return color.RGBA{
+		R: uint8(rng.Intn(128)),
+		G: uint8(rng.Intn(128)),
+		B: uint8(rng.Intn(128)),
+		A: 255,
+	}
 }
 
 func invertImage(img *image.RGBA) {
@@ -184,24 +207,36 @@ func invertImage(img *image.RGBA) {
 
 func addLightConesToRGBA(frames []*image.RGBA, bounds image.Rectangle) {
 	height := bounds.Dy()
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+
+	// Process light cone groups in parallel
+	var wg sync.WaitGroup
 	for i := 0; i < len(frames); i += 10 {
-		targetY := height
-		if height > 90 {
-			targetY = height - 10
-		}
+		wg.Add(1)
+		go func(startIdx int) {
+			defer wg.Done()
+			localRng := rand.New(rand.NewSource(time.Now().UnixNano() + int64(startIdx)))
 
-		startX := rand.Intn(bounds.Dx() / 2)
-		if (i/10)%2 == 0 {
-			startX += bounds.Dx() / 2
-		}
-		endX := rand.Intn(bounds.Dx())
-
-		for y := 0; y < 10 && i+y < len(frames); y++ {
-			if frames[i+y] != nil {
-				addLightCone(frames[i+y], startX, 0, endX, targetY, 255)
+			targetY := height
+			if height > 90 {
+				targetY = height - 10
 			}
-		}
+
+			startX := localRng.Intn(bounds.Dx() / 2)
+			if (startIdx/10)%2 == 0 {
+				startX += bounds.Dx() / 2
+			}
+			endX := localRng.Intn(bounds.Dx())
+
+			for y := 0; y < 10 && startIdx+y < len(frames); y++ {
+				if frames[startIdx+y] != nil {
+					addLightCone(frames[startIdx+y], startX, 0, endX, targetY, 255)
+				}
+			}
+		}(i)
 	}
+	wg.Wait()
+	_ = rng // silence unused warning
 }
 
 func addLightCone(img *image.RGBA, x1, y1, x2, y2 int, maxAlpha uint8) {
@@ -219,6 +254,7 @@ func addLightCone(img *image.RGBA, x1, y1, x2, y2 int, maxAlpha uint8) {
 	bounds := img.Bounds()
 	stride := img.Stride
 	pix := img.Pix
+	maxAlphaF := float64(maxAlpha)
 
 	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
 		for x := bounds.Min.X; x < bounds.Max.X; x++ {
@@ -231,8 +267,9 @@ func addLightCone(img *image.RGBA, x1, y1, x2, y2 int, maxAlpha uint8) {
 			}
 
 			ld := math.Sqrt(ldSquared)
+			offset := (y-bounds.Min.Y)*stride + (x-bounds.Min.X)*4
+
 			if ld == 0 {
-				offset := (y-bounds.Min.Y)*stride + (x-bounds.Min.X)*4
 				pix[offset] = 255 - pix[offset]
 				pix[offset+1] = 255 - pix[offset+1]
 				pix[offset+2] = 255 - pix[offset+2]
@@ -241,33 +278,40 @@ func addLightCone(img *image.RGBA, x1, y1, x2, y2 int, maxAlpha uint8) {
 
 			dot := (ldx*dirX + ldy*dirY) / ld
 			if dot >= cosTheta {
-				alpha := uint8((1 - (ld / distance)) * float64(maxAlpha))
+				alpha := (1 - (ld / distance)) * maxAlphaF
 				if alpha > 0 {
-					offset := (y-bounds.Min.Y)*stride + (x-bounds.Min.X)*4
-					r := pix[offset]
-					g := pix[offset+1]
-					b := pix[offset+2]
+					alphaI := int32(alpha)
+					r := int32(pix[offset])
+					g := int32(pix[offset+1])
+					b := int32(pix[offset+2])
 
-					pix[offset] = uint8(float64(r) + (float64(255-r)*float64(alpha))/255)
-					pix[offset+1] = uint8(float64(g) + (float64(255-g)*float64(alpha))/255)
-					pix[offset+2] = uint8(float64(b) + (float64(255-b)*float64(alpha))/255)
+					pix[offset] = uint8(r + ((255-r)*alphaI)/255)
+					pix[offset+1] = uint8(g + ((255-g)*alphaI)/255)
+					pix[offset+2] = uint8(b + ((255-b)*alphaI)/255)
 				}
 			}
 		}
 	}
 }
 
-// saveGIF saves frames as an animated GIF (original behavior)
+// saveGIF saves frames as an animated GIF with parallel palette conversion
 func saveGIF(frames []*image.RGBA, filename string) {
 	palettedFrames := make([]*image.Paletted, len(frames))
 	delays := make([]int, len(frames))
 
+	// Parallel palette conversion
+	var wg sync.WaitGroup
+	wg.Add(len(frames))
 	for i, frame := range frames {
-		paletted := image.NewPaletted(frame.Bounds(), palette.Plan9)
-		draw.Draw(paletted, paletted.Bounds(), frame, frame.Bounds().Min, draw.Src)
-		palettedFrames[i] = paletted
-		delays[i] = frameDelay
+		go func(idx int, f *image.RGBA) {
+			defer wg.Done()
+			paletted := image.NewPaletted(f.Bounds(), palette.Plan9)
+			draw.Draw(paletted, paletted.Bounds(), f, f.Bounds().Min, draw.Src)
+			palettedFrames[idx] = paletted
+			delays[idx] = frameDelay
+		}(i, frame)
 	}
+	wg.Wait()
 
 	f, err := os.Create(filename)
 	if err != nil {
@@ -285,26 +329,66 @@ func saveGIF(frames []*image.RGBA, filename string) {
 	fmt.Printf("Saved GIF: %s\n", filename)
 }
 
-// savePNGSequence saves frames as individual PNG files
+// savePNGSequence saves frames as individual PNG files with parallel encoding
 func savePNGSequence(frames []*image.RGBA, baseDir string) {
 	if err := os.MkdirAll(baseDir, 0755); err != nil {
 		panic("Failed to create output directory: " + err.Error())
 	}
 
-	for i, frame := range frames {
-		filename := filepath.Join(baseDir, fmt.Sprintf("frame_%04d.png", i))
-		f, err := os.Create(filename)
-		if err != nil {
-			panic("Failed to create frame file: " + err.Error())
-		}
+	var wg sync.WaitGroup
+	wg.Add(len(frames))
 
-		if err := png.Encode(f, frame); err != nil {
-			f.Close()
-			panic("Failed to encode frame: " + err.Error())
-		}
-		f.Close()
+	for i, frame := range frames {
+		go func(idx int, f *image.RGBA) {
+			defer wg.Done()
+			filename := filepath.Join(baseDir, fmt.Sprintf("frame_%04d.png", idx))
+			file, err := os.Create(filename)
+			if err != nil {
+				panic("Failed to create frame file: " + err.Error())
+			}
+			defer file.Close()
+
+			if err := png.Encode(file, f); err != nil {
+				panic("Failed to encode frame: " + err.Error())
+			}
+		}(i, frame)
 	}
+	wg.Wait()
 	fmt.Printf("Saved PNG sequence: %s/ (%d frames)\n", baseDir, len(frames))
+}
+
+// encodePNGsToDir encodes frames to PNG files in parallel and returns when done
+func encodePNGsToDir(frames []*image.RGBA, dir string) {
+	numWorkers := runtime.NumCPU()
+	jobs := make(chan int, len(frames))
+	var wg sync.WaitGroup
+
+	// Start workers
+	for w := 0; w < numWorkers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				framePath := filepath.Join(dir, fmt.Sprintf("frame_%04d.png", idx))
+				f, err := os.Create(framePath)
+				if err != nil {
+					panic("Failed to create frame file: " + err.Error())
+				}
+				if err := png.Encode(f, frames[idx]); err != nil {
+					f.Close()
+					panic("Failed to encode frame: " + err.Error())
+				}
+				f.Close()
+			}
+		}()
+	}
+
+	// Send jobs
+	for i := range frames {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
 }
 
 // saveWebP saves frames as an animated WebP using ffmpeg
@@ -322,19 +406,8 @@ func saveWebP(frames []*image.RGBA, filename string) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	// Save frames as PNG
-	for i, frame := range frames {
-		framePath := filepath.Join(tempDir, fmt.Sprintf("frame_%04d.png", i))
-		f, err := os.Create(framePath)
-		if err != nil {
-			panic("Failed to create frame file: " + err.Error())
-		}
-		if err := png.Encode(f, frame); err != nil {
-			f.Close()
-			panic("Failed to encode frame: " + err.Error())
-		}
-		f.Close()
-	}
+	// Encode PNGs in parallel
+	encodePNGsToDir(frames, tempDir)
 
 	// Calculate framerate from delay (frameDelay is in centiseconds)
 	fps := 100.0 / float64(frameDelay)
@@ -375,19 +448,8 @@ func saveMP4(frames []*image.RGBA, filename string) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	// Save frames as PNG
-	for i, frame := range frames {
-		framePath := filepath.Join(tempDir, fmt.Sprintf("frame_%04d.png", i))
-		f, err := os.Create(framePath)
-		if err != nil {
-			panic("Failed to create frame file: " + err.Error())
-		}
-		if err := png.Encode(f, frame); err != nil {
-			f.Close()
-			panic("Failed to encode frame: " + err.Error())
-		}
-		f.Close()
-	}
+	// Encode PNGs in parallel
+	encodePNGsToDir(frames, tempDir)
 
 	// Calculate framerate from delay (frameDelay is in centiseconds)
 	fps := 100.0 / float64(frameDelay)
@@ -400,7 +462,7 @@ func saveMP4(frames []*image.RGBA, filename string) {
 		"-c:v", "libx264",
 		"-pix_fmt", "yuv420p",
 		"-crf", "18",
-		"-preset", "slow",
+		"-preset", "medium",
 		"-movflags", "+faststart",
 		filename,
 	)
