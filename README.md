@@ -77,9 +77,26 @@ It's still disco, just... disco for people who drink herbal tea.
 | Flag | Description |
 |------|-------------|
 | `-input` | Input image file (default: input.png or stdin) |
-| `-output` | Output filename without extension |
+| `-output` | Output filename without extension (use `-` for stdout) |
 | `-format` | Output format: gif, webp, mp4, or png |
 | `-mercy` | Spare your eyes from the full disco assault |
+
+### Piping Like a Plumber
+
+Why stop at files? Chain your disco madness with other tools using `-output -`:
+
+```bash
+# Pipe to another program
+gifDisco -input photo.jpg -output - | some_image_tool
+
+# Full pipeline: input AND output piped
+cat photo.jpg | gifDisco -output - | curl -X POST -d @- https://example.com/upload
+
+# Because why not
+gifDisco -input cat.png -format webp -output - | ffplay -
+```
+
+Works with GIF, WebP, and MP4. PNG sequence can't be piped (it's multiple files, we're not magicians).
 
 ### Smart Output Naming
 
@@ -97,6 +114,7 @@ When using the default output name (no `-output` flag), existing files won't be 
 - [X] OK fine, added more output formats.
 - [X] And input/output file naming. Happy now?
 - [X] Added mercy mode for the faint of heart.
+- [X] Piping support, because someone wanted to live in the terminal.
 
 ### Adopt a Panda
 
