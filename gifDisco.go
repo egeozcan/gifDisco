@@ -9,6 +9,7 @@ import (
 	"image/draw"
 	"image/gif"
 	"image/png"
+	"io"
 	"math"
 	"math/rand"
 	"os"
@@ -88,30 +89,50 @@ func main() {
 	// Generate output filename
 	outputBase := *outputName
 	useDefaultName := outputBase == ""
+	pipeOutput := outputBase == "-"
+
 	if useDefaultName {
 		outputBase = time.Now().Format("20060102150405") + "_disco"
+	}
+
+	// Validate: can't pipe PNG sequence
+	if pipeOutput && format == FormatPNG {
+		fmt.Fprintf(os.Stderr, "Error: cannot pipe PNG sequence to stdout (it's multiple files)\n")
+		os.Exit(1)
 	}
 
 	// Save in the requested format
 	switch format {
 	case FormatGIF:
-		filename := outputBase + ".gif"
-		if useDefaultName {
-			filename = findUniqueFilename(filename)
+		if pipeOutput {
+			saveGIFToWriter(rgbaFrames, os.Stdout)
+		} else {
+			filename := outputBase + ".gif"
+			if useDefaultName {
+				filename = findUniqueFilename(filename)
+			}
+			saveGIF(rgbaFrames, filename)
 		}
-		saveGIF(rgbaFrames, filename)
 	case FormatWebP:
-		filename := outputBase + ".webp"
-		if useDefaultName {
-			filename = findUniqueFilename(filename)
+		if pipeOutput {
+			saveWebPToStdout(rgbaFrames)
+		} else {
+			filename := outputBase + ".webp"
+			if useDefaultName {
+				filename = findUniqueFilename(filename)
+			}
+			saveWebP(rgbaFrames, filename)
 		}
-		saveWebP(rgbaFrames, filename)
 	case FormatMP4:
-		filename := outputBase + ".mp4"
-		if useDefaultName {
-			filename = findUniqueFilename(filename)
+		if pipeOutput {
+			saveMP4ToStdout(rgbaFrames)
+		} else {
+			filename := outputBase + ".mp4"
+			if useDefaultName {
+				filename = findUniqueFilename(filename)
+			}
+			saveMP4(rgbaFrames, filename)
 		}
-		saveMP4(rgbaFrames, filename)
 	case FormatPNG:
 		dir := outputBase
 		if useDefaultName {
@@ -184,7 +205,7 @@ func processFrameRGBA(frameNum int, orig *image.RGBA, bounds image.Rectangle, rn
 		invertImage(img)
 	}
 
-	fmt.Printf("Processed frame %d\n", frameNum)
+	fmt.Fprintf(os.Stderr, "Processed frame %d\n", frameNum)
 	return img
 }
 
@@ -400,7 +421,36 @@ func saveGIF(frames []*image.RGBA, filename string) {
 	}); err != nil {
 		panic(err)
 	}
-	fmt.Printf("Saved GIF: %s\n", filename)
+	fmt.Fprintf(os.Stderr, "Saved GIF: %s\n", filename)
+}
+
+// saveGIFToWriter saves frames as an animated GIF to any io.Writer (e.g., stdout)
+func saveGIFToWriter(frames []*image.RGBA, w io.Writer) {
+	palettedFrames := make([]*image.Paletted, len(frames))
+	delays := make([]int, len(frames))
+
+	// Parallel palette conversion
+	var wg sync.WaitGroup
+	wg.Add(len(frames))
+	for i, frame := range frames {
+		go func(idx int, f *image.RGBA) {
+			defer wg.Done()
+			paletted := image.NewPaletted(f.Bounds(), palette.Plan9)
+			draw.Draw(paletted, paletted.Bounds(), f, f.Bounds().Min, draw.Src)
+			palettedFrames[idx] = paletted
+			delays[idx] = frameDelay
+		}(i, frame)
+	}
+	wg.Wait()
+
+	if err := gif.EncodeAll(w, &gif.GIF{
+		Image:     palettedFrames,
+		Delay:     delays,
+		LoopCount: 0,
+	}); err != nil {
+		panic(err)
+	}
+	fmt.Fprintf(os.Stderr, "Wrote GIF to stdout\n")
 }
 
 // savePNGSequence saves frames as individual PNG files with parallel encoding
@@ -428,7 +478,7 @@ func savePNGSequence(frames []*image.RGBA, baseDir string) {
 		}(i, frame)
 	}
 	wg.Wait()
-	fmt.Printf("Saved PNG sequence: %s/ (%d frames)\n", baseDir, len(frames))
+	fmt.Fprintf(os.Stderr, "Saved PNG sequence: %s/ (%d frames)\n", baseDir, len(frames))
 }
 
 // encodePNGsToDir encodes frames to PNG files in parallel and returns when done
@@ -504,7 +554,7 @@ func saveWebP(frames []*image.RGBA, filename string) {
 		fmt.Fprintf(os.Stderr, "ffmpeg output: %s\n", output)
 		panic("Failed to create WebP: " + err.Error())
 	}
-	fmt.Printf("Saved WebP: %s\n", filename)
+	fmt.Fprintf(os.Stderr, "Saved WebP: %s\n", filename)
 }
 
 // saveMP4 saves frames as an MP4 video using ffmpeg
@@ -546,7 +596,94 @@ func saveMP4(frames []*image.RGBA, filename string) {
 		fmt.Fprintf(os.Stderr, "ffmpeg output: %s\n", output)
 		panic("Failed to create MP4: " + err.Error())
 	}
-	fmt.Printf("Saved MP4: %s\n", filename)
+	fmt.Fprintf(os.Stderr, "Saved MP4: %s\n", filename)
+}
+
+// saveWebPToStdout saves frames as animated WebP piped to stdout
+func saveWebPToStdout(frames []*image.RGBA) {
+	if err := checkFFmpeg(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
+		saveGIFToWriter(frames, os.Stdout)
+		return
+	}
+
+	// Create temp directory for frames
+	tempDir, err := os.MkdirTemp("", "gifDisco_")
+	if err != nil {
+		panic("Failed to create temp directory: " + err.Error())
+	}
+	defer os.RemoveAll(tempDir)
+
+	// Encode PNGs in parallel
+	encodePNGsToDir(frames, tempDir)
+
+	// Calculate framerate from delay (frameDelay is in centiseconds)
+	fps := 100.0 / float64(frameDelay)
+
+	// Use ffmpeg to create animated WebP, output to stdout
+	cmd := exec.Command("ffmpeg",
+		"-y",
+		"-framerate", fmt.Sprintf("%.2f", fps),
+		"-i", filepath.Join(tempDir, "frame_%04d.png"),
+		"-vf", "format=rgba",
+		"-loop", "0",
+		"-lossless", "0",
+		"-quality", "80",
+		"-compression_level", "6",
+		"-f", "webp",
+		"pipe:1",
+	)
+
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		panic("Failed to create WebP: " + err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "Wrote WebP to stdout\n")
+}
+
+// saveMP4ToStdout saves frames as MP4 piped to stdout
+func saveMP4ToStdout(frames []*image.RGBA) {
+	if err := checkFFmpeg(); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
+		saveGIFToWriter(frames, os.Stdout)
+		return
+	}
+
+	// Create temp directory for frames
+	tempDir, err := os.MkdirTemp("", "gifDisco_")
+	if err != nil {
+		panic("Failed to create temp directory: " + err.Error())
+	}
+	defer os.RemoveAll(tempDir)
+
+	// Encode PNGs in parallel
+	encodePNGsToDir(frames, tempDir)
+
+	// Calculate framerate from delay (frameDelay is in centiseconds)
+	fps := 100.0 / float64(frameDelay)
+
+	// Use ffmpeg to create MP4, output to stdout (note: no faststart for streaming)
+	cmd := exec.Command("ffmpeg",
+		"-y",
+		"-framerate", fmt.Sprintf("%.2f", fps),
+		"-i", filepath.Join(tempDir, "frame_%04d.png"),
+		"-c:v", "libx264",
+		"-pix_fmt", "yuv420p",
+		"-crf", "18",
+		"-preset", "medium",
+		"-f", "mp4",
+		"pipe:1",
+	)
+
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		panic("Failed to create MP4: " + err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
 }
 
 // checkFFmpeg verifies ffmpeg is installed
