@@ -56,6 +56,22 @@ gifDisco -format png -output frames
 
 **Note:** WebP and MP4 require [ffmpeg](https://ffmpeg.org/) to be installed. If it's not found, falls back to GIF.
 
+### Have Mercy On My Eyes
+
+Look, we get it. Not everyone wants to feel like they're staring directly into a 90s rave. If you value your retinas (or just want to share your creation without triggering your coworkers), use the `-mercy` flag:
+
+```bash
+gifDisco -mercy -input photo.jpg
+```
+
+This enables "gentle disco" mode:
+- No seizure-inducing color inversions
+- Soft, harmonious colors that flow like a calm river of pastels
+- No flashy light cones attacking your eyeballs
+- Fewer fills for a subtler effect
+
+It's still disco, just... disco for people who drink herbal tea.
+
 ### Flags
 
 | Flag | Description |
@@ -63,6 +79,7 @@ gifDisco -format png -output frames
 | `-input` | Input image file (default: input.png or stdin) |
 | `-output` | Output filename without extension |
 | `-format` | Output format: gif, webp, mp4, or png |
+| `-mercy` | Spare your eyes from the full disco assault |
 
 ### Smart Output Naming
 
@@ -79,6 +96,7 @@ When using the default output name (no `-output` flag), existing files won't be 
 - [X] Nothing. It's perfect.
 - [X] OK fine, added more output formats.
 - [X] And input/output file naming. Happy now?
+- [X] Added mercy mode for the faint of heart.
 
 ### Adopt a Panda
 
