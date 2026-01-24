@@ -42,6 +42,7 @@ var (
 	inputFile    = flag.String("input", "", "Input image file (default: input.png or stdin)")
 	outputFormat = flag.String("format", "gif", "Output format: gif, webp, mp4, or png (sequence)")
 	outputName   = flag.String("output", "", "Output filename (without extension)")
+	mercyMode    = flag.Bool("mercy", false, "Show mercy on my eyes: gentler colors, no flashing, smoother transitions")
 )
 
 func main() {
@@ -75,12 +76,14 @@ func main() {
 			defer wg.Done()
 			// Each goroutine gets its own random source for thread safety
 			rng := rand.New(rand.NewSource(time.Now().UnixNano() + int64(frameNum)))
-			rgbaFrames[frameNum] = processFrameRGBA(frameNum, rgbaOrig, bounds, rng)
+			rgbaFrames[frameNum] = processFrameRGBA(frameNum, rgbaOrig, bounds, rng, *mercyMode)
 		}(i)
 	}
 
 	wg.Wait()
-	addLightConesToRGBA(rgbaFrames, bounds)
+	if !*mercyMode {
+		addLightConesToRGBA(rgbaFrames, bounds)
+	}
 
 	// Generate output filename
 	outputBase := *outputName
@@ -150,15 +153,23 @@ func loadInputImage() image.Image {
 	return img
 }
 
-func processFrameRGBA(frameNum int, orig *image.RGBA, bounds image.Rectangle, rng *rand.Rand) *image.RGBA {
+func processFrameRGBA(frameNum int, orig *image.RGBA, bounds image.Rectangle, rng *rand.Rand, mercy bool) *image.RGBA {
 	// Create base image by copying original
 	img := image.NewRGBA(bounds)
 	copy(img.Pix, orig.Pix)
 
-	// Apply 60 flood fills (in-place for performance)
-	for j := 0; j < 60; j++ {
+	// Apply flood fills (in-place for performance)
+	numFills := 60
+	if mercy {
+		numFills = 40 // Fewer fills for gentler effect
+	}
+
+	for j := 0; j < numFills; j++ {
 		var c color.RGBA
-		if frameNum%2 == 0 {
+		if mercy {
+			// Mercy mode: use gentle, harmonious colors based on frame progression
+			c = randomGentleColor(rng, frameNum)
+		} else if frameNum%2 == 0 {
 			c = randomPastelColor(rng)
 		} else {
 			c = randomDarkColor(rng)
@@ -168,8 +179,8 @@ func processFrameRGBA(frameNum int, orig *image.RGBA, bounds image.Rectangle, rn
 		imaging.SmoothFloodFill(img, x, y, c, 800)
 	}
 
-	// Invert colors for first half of frames
-	if frameNum < totalFrames/2 {
+	// Invert colors for first half of frames (skip in mercy mode - this causes flashing!)
+	if !mercy && frameNum < totalFrames/2 {
 		invertImage(img)
 	}
 
@@ -194,6 +205,69 @@ func randomDarkColor(rng *rand.Rand) color.RGBA {
 		B: uint8(rng.Intn(128)),
 		A: 255,
 	}
+}
+
+// randomGentleColor generates soft, eye-friendly colors that shift smoothly based on frame number
+func randomGentleColor(rng *rand.Rand, frameNum int) color.RGBA {
+	// Use HSL-like approach: rotate hue based on frame, keep saturation low, lightness medium-high
+	// This creates a gentle color progression without harsh contrasts
+
+	// Base hue rotates with frame number for smooth transitions
+	baseHue := float64(frameNum) / float64(totalFrames) * 360.0
+	// Add some randomness but keep it subtle
+	hue := math.Mod(baseHue+float64(rng.Intn(60)-30), 360.0)
+	if hue < 0 {
+		hue += 360
+	}
+
+	// Low saturation (0.25-0.45) for soft colors
+	saturation := 0.25 + rng.Float64()*0.20
+	// High lightness (0.65-0.85) for gentle, not-too-bright colors
+	lightness := 0.65 + rng.Float64()*0.20
+
+	r, g, b := hslToRGB(hue, saturation, lightness)
+	return color.RGBA{R: r, G: g, B: b, A: 255}
+}
+
+// hslToRGB converts HSL values to RGB
+func hslToRGB(h, s, l float64) (uint8, uint8, uint8) {
+	var r, g, b float64
+
+	if s == 0 {
+		r, g, b = l, l, l
+	} else {
+		var q float64
+		if l < 0.5 {
+			q = l * (1 + s)
+		} else {
+			q = l + s - l*s
+		}
+		p := 2*l - q
+		r = hueToRGB(p, q, h/360+1.0/3.0)
+		g = hueToRGB(p, q, h/360)
+		b = hueToRGB(p, q, h/360-1.0/3.0)
+	}
+
+	return uint8(r * 255), uint8(g * 255), uint8(b * 255)
+}
+
+func hueToRGB(p, q, t float64) float64 {
+	if t < 0 {
+		t += 1
+	}
+	if t > 1 {
+		t -= 1
+	}
+	if t < 1.0/6.0 {
+		return p + (q-p)*6*t
+	}
+	if t < 1.0/2.0 {
+		return q
+	}
+	if t < 2.0/3.0 {
+		return p + (q-p)*(2.0/3.0-t)*6
+	}
+	return p
 }
 
 func invertImage(img *image.RGBA) {
