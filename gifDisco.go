@@ -39,6 +39,7 @@ const (
 )
 
 var (
+	inputFile    = flag.String("input", "", "Input image file (default: input.png or stdin)")
 	outputFormat = flag.String("format", "gif", "Output format: gif, webp, mp4, or png (sequence)")
 	outputName   = flag.String("output", "", "Output filename (without extension)")
 )
@@ -78,42 +79,68 @@ func main() {
 
 	// Generate output filename
 	outputBase := *outputName
-	if outputBase == "" {
+	useDefaultName := outputBase == ""
+	if useDefaultName {
 		outputBase = time.Now().Format("20060102150405") + "_disco"
 	}
 
 	// Save in the requested format
 	switch format {
 	case FormatGIF:
-		saveGIF(rgbaFrames, outputBase+".gif")
+		filename := outputBase + ".gif"
+		if useDefaultName {
+			filename = findUniqueFilename(filename)
+		}
+		saveGIF(rgbaFrames, filename)
 	case FormatWebP:
-		saveWebP(rgbaFrames, outputBase+".webp")
+		filename := outputBase + ".webp"
+		if useDefaultName {
+			filename = findUniqueFilename(filename)
+		}
+		saveWebP(rgbaFrames, filename)
 	case FormatMP4:
-		saveMP4(rgbaFrames, outputBase+".mp4")
+		filename := outputBase + ".mp4"
+		if useDefaultName {
+			filename = findUniqueFilename(filename)
+		}
+		saveMP4(rgbaFrames, filename)
 	case FormatPNG:
-		savePNGSequence(rgbaFrames, outputBase)
+		dir := outputBase
+		if useDefaultName {
+			dir = findUniqueDir(dir)
+		}
+		savePNGSequence(rgbaFrames, dir)
 	}
 }
 
 func loadInputImage() image.Image {
-	stat, _ := os.Stdin.Stat()
-	if (stat.Mode() & os.ModeCharDevice) == 0 {
-		img, _, err := image.Decode(os.Stdin)
-		if err != nil {
-			panic("Error decoding piped input: " + err.Error())
+	// Check for piped input first (unless -input flag is specified)
+	if *inputFile == "" {
+		stat, _ := os.Stdin.Stat()
+		if (stat.Mode() & os.ModeCharDevice) == 0 {
+			img, _, err := image.Decode(os.Stdin)
+			if err != nil {
+				panic("Error decoding piped input: " + err.Error())
+			}
+			return img
 		}
-		return img
 	}
 
-	file, err := os.Open("input.png")
+	// Determine input filename
+	filename := *inputFile
+	if filename == "" {
+		filename = "input.png"
+	}
+
+	file, err := os.Open(filename)
 	if err != nil {
-		panic("No input provided: " + err.Error())
+		panic("Failed to open input file: " + err.Error())
 	}
 	defer file.Close()
 
 	img, _, err := image.Decode(file)
 	if err != nil {
-		panic("Error decoding input.png: " + err.Error())
+		panic("Error decoding " + filename + ": " + err.Error())
 	}
 	return img
 }
@@ -393,4 +420,37 @@ func checkFFmpeg() error {
 		return fmt.Errorf("ffmpeg not found in PATH. Install ffmpeg to use WebP/MP4 output")
 	}
 	return nil
+}
+
+// findUniqueFilename returns a filename that doesn't exist.
+// If the file exists, appends _1, _2, etc. before the extension.
+func findUniqueFilename(filename string) string {
+	if _, err := os.Stat(filename); os.IsNotExist(err) {
+		return filename
+	}
+
+	ext := filepath.Ext(filename)
+	base := filename[:len(filename)-len(ext)]
+
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s_%d%s", base, i, ext)
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
+}
+
+// findUniqueDir returns a directory name that doesn't exist.
+// If the directory exists, appends _1, _2, etc.
+func findUniqueDir(dir string) string {
+	if _, err := os.Stat(dir); os.IsNotExist(err) {
+		return dir
+	}
+
+	for i := 1; ; i++ {
+		candidate := fmt.Sprintf("%s_%d", dir, i)
+		if _, err := os.Stat(candidate); os.IsNotExist(err) {
+			return candidate
+		}
+	}
 }
