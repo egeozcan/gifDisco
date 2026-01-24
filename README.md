@@ -13,28 +13,72 @@
 </details>
 
 
-### Usage
+### Installation
 
 ```bash
 go install github.com/egeozcan/gifDisco@latest
-# within the directory that contains the input.png file
-gifDisco
 ```
 
-No, you can't specify the input file. 
-It's always `input.png` and the output is always `{timestamp}_disco.gif`. I'm lazy.
-
-You can also pipe a file to the program, like so:
+### Usage
 
 ```bash
-cat input.png | gifDisco
+# Basic usage (reads input.png, outputs {timestamp}_disco.gif)
+gifDisco
+
+# Specify input and output
+gifDisco -input photo.jpg -output my_disco
+
+# Pipe input
+cat image.png | gifDisco
 ```
 
-No, the piped file doesn't have to be named `input.png`.
+### Output Formats
+
+Choose your poison with `-format`:
+
+| Format | Flag | Description |
+|--------|------|-------------|
+| GIF | `-format gif` | Classic animated GIF (default) |
+| WebP | `-format webp` | ~30-50% smaller than GIF |
+| MP4 | `-format mp4` | Most efficient, video format |
+| PNG | `-format png` | Lossless PNG sequence (folder) |
+
+```bash
+# Efficient WebP output
+gifDisco -input photo.jpg -format webp
+
+# Video output
+gifDisco -input photo.jpg -format mp4 -output party
+
+# PNG sequence for editing
+gifDisco -format png -output frames
+```
+
+**Note:** WebP and MP4 require [ffmpeg](https://ffmpeg.org/) to be installed. If it's not found, falls back to GIF.
+
+### Flags
+
+| Flag | Description |
+|------|-------------|
+| `-input` | Input image file (default: input.png or stdin) |
+| `-output` | Output filename without extension |
+| `-format` | Output format: gif, webp, mp4, or png |
+
+### Smart Output Naming
+
+When using the default output name (no `-output` flag), existing files won't be overwritten. Instead, `_1`, `_2`, etc. are appended:
+
+```
+20260124120000_disco.gif
+20260124120000_disco_1.gif
+20260124120000_disco_2.gif
+```
 
 ### TODO
 
 - [X] Nothing. It's perfect.
+- [X] OK fine, added more output formats.
+- [X] And input/output file naming. Happy now?
 
 ### Adopt a Panda
 
