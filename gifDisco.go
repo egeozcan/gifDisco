@@ -565,10 +565,18 @@ func saveMP4(frames []*image.RGBA, filename string) {
 		return
 	}
 
+	if err := encodeMP4(frames, filename); err != nil {
+		panic("Failed to create MP4: " + err.Error())
+	}
+	fmt.Fprintf(os.Stderr, "Saved MP4: %s\n", filename)
+}
+
+// encodeMP4 encodes frames as an H.264 MP4 file using ffmpeg
+func encodeMP4(frames []*image.RGBA, filename string) error {
 	// Create temp directory for frames
 	tempDir, err := os.MkdirTemp("", "gifDisco_")
 	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
+		return fmt.Errorf("creating temp directory: %w", err)
 	}
 	defer os.RemoveAll(tempDir)
 
@@ -583,6 +591,10 @@ func saveMP4(frames []*image.RGBA, filename string) {
 		"-y",
 		"-framerate", fmt.Sprintf("%.2f", fps),
 		"-i", filepath.Join(tempDir, "frame_%04d.png"),
+		// yuv420p requires even dimensions. Round odd ones up by one pixel;
+		// nearest-neighbor repeats a row/column instead of blurring the frame.
+		// The explicit rgb24 keeps nearest-neighbor out of the chroma conversion.
+		"-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2:flags=neighbor,format=rgb24",
 		"-c:v", "libx264",
 		"-pix_fmt", "yuv420p",
 		"-crf", "18",
@@ -591,12 +603,10 @@ func saveMP4(frames []*image.RGBA, filename string) {
 		filename,
 	)
 
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ffmpeg output: %s\n", output)
-		panic("Failed to create MP4: " + err.Error())
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ffmpeg: %w\n%s", err, output)
 	}
-	fmt.Fprintf(os.Stderr, "Saved MP4: %s\n", filename)
+	return nil
 }
 
 // saveWebPToStdout saves frames as animated WebP piped to stdout
@@ -651,39 +661,35 @@ func saveMP4ToStdout(frames []*image.RGBA) {
 		return
 	}
 
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
-	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create MP4, output to stdout (note: no faststart for streaming)
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		"-c:v", "libx264",
-		"-pix_fmt", "yuv420p",
-		"-crf", "18",
-		"-preset", "medium",
-		"-f", "mp4",
-		"pipe:1",
-	)
-
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
+	if err := writeMP4(frames, os.Stdout); err != nil {
 		panic("Failed to create MP4: " + err.Error())
 	}
 	fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
+}
+
+// writeMP4 encodes frames as MP4 to any io.Writer (e.g., stdout).
+// The MP4 muxer needs a seekable output, so ffmpeg can't write to a pipe
+// directly: encode to a temp file first, then copy it.
+func writeMP4(frames []*image.RGBA, w io.Writer) error {
+	tempDir, err := os.MkdirTemp("", "gifDisco_")
+	if err != nil {
+		return fmt.Errorf("creating temp directory: %w", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	filename := filepath.Join(tempDir, "disco.mp4")
+	if err := encodeMP4(frames, filename); err != nil {
+		return err
+	}
+
+	f, err := os.Open(filename)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	_, err = io.Copy(w, f)
+	return err
 }
 
 // checkFFmpeg verifies ffmpeg is installed

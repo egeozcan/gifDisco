@@ -56,6 +56,8 @@ gifDisco -format png -output frames
 
 **Note:** WebP and MP4 require [ffmpeg](https://ffmpeg.org/) to be installed. If it's not found, falls back to GIF.
 
+MP4 video needs even dimensions, so images with an odd width or height come out one pixel larger.
+
 ### Have Mercy On My Eyes
 
 Look, we get it. Not everyone wants to feel like they're staring directly into a 90s rave. If you value your retinas (or just want to share your creation without triggering your coworkers), use the `-mercy` flag:
