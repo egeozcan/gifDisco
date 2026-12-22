@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/egeozcan/gifDisco/imaging"
+	"github.com/egeozcan/gifDisco/video"
 
 	_ "image/gif"
 	_ "image/jpeg"
@@ -125,7 +126,10 @@ func main() {
 		}
 	case FormatMP4:
 		if pipeOutput {
-			saveMP4ToStdout(rgbaFrames)
+			if err := video.EncodeMP4(os.Stdout, rgbaFrames, frameDelay); err != nil {
+				panic("Failed to write MP4: " + err.Error())
+			}
+			fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
 		} else {
 			filename := outputBase + ".mp4"
 			if useDefaultName {
@@ -557,56 +561,18 @@ func saveWebP(frames []*image.RGBA, filename string) {
 	fmt.Fprintf(os.Stderr, "Saved WebP: %s\n", filename)
 }
 
-// saveMP4 saves frames as an MP4 video using ffmpeg
+// saveMP4 saves frames as an MP4 video
 func saveMP4(frames []*image.RGBA, filename string) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIF(frames, filename[:len(filename)-4]+".gif")
-		return
+	f, err := os.Create(filename)
+	if err != nil {
+		panic("Failed to create MP4: " + err.Error())
 	}
+	defer f.Close()
 
-	if err := encodeMP4(frames, filename); err != nil {
+	if err := video.EncodeMP4(f, frames, frameDelay); err != nil {
 		panic("Failed to create MP4: " + err.Error())
 	}
 	fmt.Fprintf(os.Stderr, "Saved MP4: %s\n", filename)
-}
-
-// encodeMP4 encodes frames as an H.264 MP4 file using ffmpeg
-func encodeMP4(frames []*image.RGBA, filename string) error {
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
-	if err != nil {
-		return fmt.Errorf("creating temp directory: %w", err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create MP4 with H.264 codec
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		// yuv420p requires even dimensions. Round odd ones up by one pixel;
-		// nearest-neighbor repeats a row/column instead of blurring the frame.
-		// The explicit rgb24 keeps nearest-neighbor out of the chroma conversion.
-		"-vf", "scale=ceil(iw/2)*2:ceil(ih/2)*2:flags=neighbor,format=rgb24",
-		"-c:v", "libx264",
-		"-pix_fmt", "yuv420p",
-		"-crf", "18",
-		"-preset", "medium",
-		"-movflags", "+faststart",
-		filename,
-	)
-
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("ffmpeg: %w\n%s", err, output)
-	}
-	return nil
 }
 
 // saveWebPToStdout saves frames as animated WebP piped to stdout
@@ -653,50 +619,11 @@ func saveWebPToStdout(frames []*image.RGBA) {
 	fmt.Fprintf(os.Stderr, "Wrote WebP to stdout\n")
 }
 
-// saveMP4ToStdout saves frames as MP4 piped to stdout
-func saveMP4ToStdout(frames []*image.RGBA) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIFToWriter(frames, os.Stdout)
-		return
-	}
-
-	if err := writeMP4(frames, os.Stdout); err != nil {
-		panic("Failed to create MP4: " + err.Error())
-	}
-	fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
-}
-
-// writeMP4 encodes frames as MP4 to any io.Writer (e.g., stdout).
-// The MP4 muxer needs a seekable output, so ffmpeg can't write to a pipe
-// directly: encode to a temp file first, then copy it.
-func writeMP4(frames []*image.RGBA, w io.Writer) error {
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
-	if err != nil {
-		return fmt.Errorf("creating temp directory: %w", err)
-	}
-	defer os.RemoveAll(tempDir)
-
-	filename := filepath.Join(tempDir, "disco.mp4")
-	if err := encodeMP4(frames, filename); err != nil {
-		return err
-	}
-
-	f, err := os.Open(filename)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-
-	_, err = io.Copy(w, f)
-	return err
-}
-
 // checkFFmpeg verifies ffmpeg is installed
 func checkFFmpeg() error {
 	_, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		return fmt.Errorf("ffmpeg not found in PATH. Install ffmpeg to use WebP/MP4 output")
+		return fmt.Errorf("ffmpeg not found in PATH. Install ffmpeg to use WebP output")
 	}
 	return nil
 }
