@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"io"
 	"math/rand"
 	"os"
 	"os/exec"
@@ -19,7 +20,7 @@ func decode(t *testing.T, video []byte, pixFmt string, inputArgs ...string) []by
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg is needed to verify the video")
 	}
-	filename := filepath.Join(t.TempDir(), "test.mp4")
+	filename := filepath.Join(t.TempDir(), "video") // ffmpeg detects the format
 	if err := os.WriteFile(filename, video, 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -235,6 +236,7 @@ type failingWriter struct{ err error }
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }
 
 func TestErrors(t *testing.T) {
+	encoders := map[string]func(io.Writer, []*image.RGBA, int) error{"MP4": EncodeMP4, "WebP": EncodeWebP}
 	frame := func(w, h int) *image.RGBA { return image.NewRGBA(image.Rect(0, 0, w, h)) }
 	tests := []struct {
 		name   string
@@ -247,22 +249,33 @@ func TestErrors(t *testing.T) {
 		{"huge frame", []*image.RGBA{frame(65535, 1)}, 8},
 		{"size change", []*image.RGBA{frame(4, 4), frame(4, 6)}, 8},
 	}
-	for _, tt := range tests {
-		if err := EncodeMP4(&bytes.Buffer{}, tt.frames, tt.delay); err == nil {
-			t.Errorf("%s: expected an error", tt.name)
+	for format, encode := range encoders {
+		for _, tt := range tests {
+			if err := encode(&bytes.Buffer{}, tt.frames, tt.delay); err == nil {
+				t.Errorf("%s: %s: expected an error", format, tt.name)
+			}
 		}
-	}
-
-	want := errors.New("disk full")
-	if err := EncodeMP4(failingWriter{want}, []*image.RGBA{frame(4, 4)}, 8); err != want {
-		t.Errorf("got %v, want the writer's error", err)
+		want := errors.New("disk full")
+		if err := encode(failingWriter{want}, []*image.RGBA{frame(4, 4)}, 8); err != want {
+			t.Errorf("%s: got %v, want the writer's error", format, err)
+		}
 	}
 }
 
-func BenchmarkEncode(b *testing.B) {
+func BenchmarkMP4Frame(b *testing.B) {
 	img := testFrame(640, 360, 1)
 	b.SetBytes(640 * 360)
 	for i := 0; i < b.N; i++ {
 		newFrameEncoder(img, quality).encode(0)
+	}
+}
+
+func BenchmarkWebPFrame(b *testing.B) {
+	img := testFrame(640, 360, 1)
+	b.SetBytes(640 * 360)
+	for i := 0; i < b.N; i++ {
+		if _, err := newVP8Encoder(img, webpQuality).encode(); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

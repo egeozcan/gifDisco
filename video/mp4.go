@@ -1,11 +1,10 @@
-// Package video encodes animations as MP4 files with H.264 video, without
-// any external dependencies.
+// Package video encodes animations as MP4 (H.264) and WebP (VP8) files,
+// without any external dependencies.
 package video
 
 import (
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"image"
 	"io"
 	"math"
@@ -29,23 +28,16 @@ const (
 // The index comes before the video data, so w doesn't need to be seekable and
 // players can start before they have the whole file.
 func EncodeMP4(w io.Writer, frames []*image.RGBA, delay int) error {
-	if len(frames) == 0 {
-		return errors.New("video: no frames")
-	}
-	if delay <= 0 {
-		return fmt.Errorf("video: invalid frame delay %d", delay)
-	}
-	size := frames[0].Bounds().Size()
-	if size.X < 1 || size.Y < 1 || size.X > math.MaxUint16-1 || size.Y > math.MaxUint16-1 {
-		return fmt.Errorf("video: unsupported frame size %dx%d", size.X, size.Y)
-	}
-	for i, f := range frames {
-		if f.Bounds().Size() != size {
-			return fmt.Errorf("video: frame %d is %v, but frame 0 is %v", i, f.Bounds().Size(), size)
-		}
+	size, err := checkFrames(frames, delay, math.MaxUint16-1)
+	if err != nil {
+		return err
 	}
 
-	samples := encodeFrames(frames)
+	samples := make([][]byte, len(frames))
+	parallel(len(frames), func(i int) {
+		// Consecutive IDR pictures must have different IDs
+		samples[i] = newFrameEncoder(frames[i], quality).encode(uint32(i & 1))
+	})
 	total, largest := 0, 0
 	for _, s := range samples {
 		total += len(s) + 4
@@ -83,27 +75,24 @@ func EncodeMP4(w io.Writer, frames []*image.RGBA, delay int) error {
 	return nil
 }
 
-// encodeFrames encodes the frames in parallel.
-func encodeFrames(frames []*image.RGBA) [][]byte {
-	samples := make([][]byte, len(frames))
+// parallel calls f with every number below n, using all processors.
+func parallel(n int, f func(i int)) {
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for i := 0; i < runtime.GOMAXPROCS(0); i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for idx := range jobs {
-				// Consecutive IDR pictures must have different IDs
-				samples[idx] = newFrameEncoder(frames[idx], quality).encode(uint32(idx & 1))
+			for i := range jobs {
+				f(i)
 			}
 		}()
 	}
-	for i := range frames {
+	for i := 0; i < n; i++ {
 		jobs <- i
 	}
 	close(jobs)
 	wg.Wait()
-	return samples
 }
 
 func u16(v uint16) []byte { return binary.BigEndian.AppendUint16(nil, v) }

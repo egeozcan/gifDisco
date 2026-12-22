@@ -39,7 +39,7 @@ Choose your poison with `-format`:
 | Format | Flag | Description |
 |--------|------|-------------|
 | GIF | `-format gif` | Classic animated GIF (default) |
-| WebP | `-format webp` | ~30-50% smaller than GIF |
+| WebP | `-format webp` | Usually smaller than GIF, with full color and transparency |
 | MP4 | `-format mp4` | H.264 video, plays almost everywhere |
 | PNG | `-format png` | Lossless PNG sequence (folder) |
 
@@ -54,7 +54,7 @@ gifDisco -input photo.jpg -format mp4 -output party
 gifDisco -format png -output frames
 ```
 
-**Note:** WebP requires [ffmpeg](https://ffmpeg.org/) to be installed. If it's not found, falls back to GIF. MP4 needs nothing: the H.264 encoder is built in.
+No need to install ffmpeg or anything else: all the encoders are built in.
 
 MP4 video needs even dimensions, so images with an odd width or height come out one pixel larger.
 
