@@ -39,8 +39,8 @@ Choose your poison with `-format`:
 | Format | Flag | Description |
 |--------|------|-------------|
 | GIF | `-format gif` | Classic animated GIF (default) |
-| WebP | `-format webp` | ~30-50% smaller than GIF |
-| MP4 | `-format mp4` | Most efficient, video format |
+| WebP | `-format webp` | Usually smaller than GIF, with full color and transparency |
+| MP4 | `-format mp4` | H.264 video, plays almost everywhere |
 | PNG | `-format png` | Lossless PNG sequence (folder) |
 
 ```bash
@@ -54,7 +54,9 @@ gifDisco -input photo.jpg -format mp4 -output party
 gifDisco -format png -output frames
 ```
 
-**Note:** WebP and MP4 require [ffmpeg](https://ffmpeg.org/) to be installed. If it's not found, falls back to GIF.
+No need to install ffmpeg or anything else: all the encoders are built in.
+
+MP4 video needs even dimensions, so images with an odd width or height come out one pixel larger.
 
 ### Have Mercy On My Eyes
 

@@ -13,13 +13,12 @@ import (
 	"math"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sync"
 	"time"
 
 	"github.com/egeozcan/gifDisco/imaging"
+	"github.com/egeozcan/gifDisco/video"
 
 	_ "image/gif"
 	_ "image/jpeg"
@@ -115,7 +114,10 @@ func main() {
 		}
 	case FormatWebP:
 		if pipeOutput {
-			saveWebPToStdout(rgbaFrames)
+			if err := video.EncodeWebP(os.Stdout, rgbaFrames, frameDelay); err != nil {
+				panic("Failed to write WebP: " + err.Error())
+			}
+			fmt.Fprintf(os.Stderr, "Wrote WebP to stdout\n")
 		} else {
 			filename := outputBase + ".webp"
 			if useDefaultName {
@@ -125,7 +127,10 @@ func main() {
 		}
 	case FormatMP4:
 		if pipeOutput {
-			saveMP4ToStdout(rgbaFrames)
+			if err := video.EncodeMP4(os.Stdout, rgbaFrames, frameDelay); err != nil {
+				panic("Failed to write MP4: " + err.Error())
+			}
+			fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
 		} else {
 			filename := outputBase + ".mp4"
 			if useDefaultName {
@@ -481,218 +486,32 @@ func savePNGSequence(frames []*image.RGBA, baseDir string) {
 	fmt.Fprintf(os.Stderr, "Saved PNG sequence: %s/ (%d frames)\n", baseDir, len(frames))
 }
 
-// encodePNGsToDir encodes frames to PNG files in parallel and returns when done
-func encodePNGsToDir(frames []*image.RGBA, dir string) {
-	numWorkers := runtime.NumCPU()
-	jobs := make(chan int, len(frames))
-	var wg sync.WaitGroup
-
-	// Start workers
-	for w := 0; w < numWorkers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for idx := range jobs {
-				framePath := filepath.Join(dir, fmt.Sprintf("frame_%04d.png", idx))
-				f, err := os.Create(framePath)
-				if err != nil {
-					panic("Failed to create frame file: " + err.Error())
-				}
-				if err := png.Encode(f, frames[idx]); err != nil {
-					f.Close()
-					panic("Failed to encode frame: " + err.Error())
-				}
-				f.Close()
-			}
-		}()
-	}
-
-	// Send jobs
-	for i := range frames {
-		jobs <- i
-	}
-	close(jobs)
-	wg.Wait()
-}
-
-// saveWebP saves frames as an animated WebP using ffmpeg
+// saveWebP saves frames as an animated WebP
 func saveWebP(frames []*image.RGBA, filename string) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIF(frames, filename[:len(filename)-5]+".gif")
-		return
-	}
-
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
+	f, err := os.Create(filename)
 	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
+		panic("Failed to create WebP: " + err.Error())
 	}
-	defer os.RemoveAll(tempDir)
+	defer f.Close()
 
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create animated WebP
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		"-vf", "format=rgba",
-		"-loop", "0",
-		"-lossless", "0",
-		"-quality", "80",
-		"-compression_level", "6",
-		filename,
-	)
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ffmpeg output: %s\n", output)
+	if err := video.EncodeWebP(f, frames, frameDelay); err != nil {
 		panic("Failed to create WebP: " + err.Error())
 	}
 	fmt.Fprintf(os.Stderr, "Saved WebP: %s\n", filename)
 }
 
-// saveMP4 saves frames as an MP4 video using ffmpeg
+// saveMP4 saves frames as an MP4 video
 func saveMP4(frames []*image.RGBA, filename string) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIF(frames, filename[:len(filename)-4]+".gif")
-		return
-	}
-
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
+	f, err := os.Create(filename)
 	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
+		panic("Failed to create MP4: " + err.Error())
 	}
-	defer os.RemoveAll(tempDir)
+	defer f.Close()
 
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create MP4 with H.264 codec
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		"-c:v", "libx264",
-		"-pix_fmt", "yuv420p",
-		"-crf", "18",
-		"-preset", "medium",
-		"-movflags", "+faststart",
-		filename,
-	)
-
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "ffmpeg output: %s\n", output)
+	if err := video.EncodeMP4(f, frames, frameDelay); err != nil {
 		panic("Failed to create MP4: " + err.Error())
 	}
 	fmt.Fprintf(os.Stderr, "Saved MP4: %s\n", filename)
-}
-
-// saveWebPToStdout saves frames as animated WebP piped to stdout
-func saveWebPToStdout(frames []*image.RGBA) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIFToWriter(frames, os.Stdout)
-		return
-	}
-
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
-	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create animated WebP, output to stdout
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		"-vf", "format=rgba",
-		"-loop", "0",
-		"-lossless", "0",
-		"-quality", "80",
-		"-compression_level", "6",
-		"-f", "webp",
-		"pipe:1",
-	)
-
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		panic("Failed to create WebP: " + err.Error())
-	}
-	fmt.Fprintf(os.Stderr, "Wrote WebP to stdout\n")
-}
-
-// saveMP4ToStdout saves frames as MP4 piped to stdout
-func saveMP4ToStdout(frames []*image.RGBA) {
-	if err := checkFFmpeg(); err != nil {
-		fmt.Fprintf(os.Stderr, "Warning: %v\nFalling back to GIF format\n", err)
-		saveGIFToWriter(frames, os.Stdout)
-		return
-	}
-
-	// Create temp directory for frames
-	tempDir, err := os.MkdirTemp("", "gifDisco_")
-	if err != nil {
-		panic("Failed to create temp directory: " + err.Error())
-	}
-	defer os.RemoveAll(tempDir)
-
-	// Encode PNGs in parallel
-	encodePNGsToDir(frames, tempDir)
-
-	// Calculate framerate from delay (frameDelay is in centiseconds)
-	fps := 100.0 / float64(frameDelay)
-
-	// Use ffmpeg to create MP4, output to stdout (note: no faststart for streaming)
-	cmd := exec.Command("ffmpeg",
-		"-y",
-		"-framerate", fmt.Sprintf("%.2f", fps),
-		"-i", filepath.Join(tempDir, "frame_%04d.png"),
-		"-c:v", "libx264",
-		"-pix_fmt", "yuv420p",
-		"-crf", "18",
-		"-preset", "medium",
-		"-f", "mp4",
-		"pipe:1",
-	)
-
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		panic("Failed to create MP4: " + err.Error())
-	}
-	fmt.Fprintf(os.Stderr, "Wrote MP4 to stdout\n")
-}
-
-// checkFFmpeg verifies ffmpeg is installed
-func checkFFmpeg() error {
-	_, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return fmt.Errorf("ffmpeg not found in PATH. Install ffmpeg to use WebP/MP4 output")
-	}
-	return nil
 }
 
 // findUniqueFilename returns a filename that doesn't exist.
